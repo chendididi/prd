@@ -1,0 +1,255 @@
+{
+  "title": "订单收入月报数仓需求传递单（虚构示例）— RS 检视报告",
+  "version": "RS v0.1（2026-12-08）",
+  "scope": "§1 概要、§2 详细设计、§3 测试要点、§5 关联影响",
+  "verdict": "暂不建议进入开发与测试：调度口径矛盾且调度影响、血缘消费方、结账窗口未定义",
+  "reason": "概要 §1.6 称“调度不涉及”，详细设计 §2.3 却把月报 JOB 从自然日改为每月首个工作日，且未评估调度日历、依赖、结账性能与关键路径，也未做血缘消费方分析。跨月退款归属与测试可判定性同样缺失。维度专用与 DM 专用规则已按系统范围及实际变更判定为不适用且有依据。",
+  "business": {
+    "summary": "新增订单收入月报，按自然月汇总各渠道收入与订单数，数据流为 ODS_ORDER/ODS_REFUND → DWD_ORDER_D → DWS_ORDER_REVENUE_M → DM_ORDER_REVENUE_M。系统范围为经营分析数仓（中台及 DM）月报层。",
+    "objects": [
+      { "name": "月汇总表 DWS_ORDER_REVENUE_M", "id": "stat_month + channel_id", "life": "按月生成；初始化与历史数据处理未定义", "rel": "由 DWD_ORDER_D 汇总，供 DM 月报消费", "basis": "Stated" },
+      { "name": "调度 JOB_ORDER_REVENUE_M", "id": "JOB 名", "life": "每月首个工作日 02:00 触发；重跑幂等未定义", "rel": "依赖 CAL_WORKDAY 与 JOB_ORDER_D", "basis": "Stated" },
+      { "name": "收入确认规则 R-REV-01", "id": "规则名", "life": "新增；规则类型与处理逻辑未写", "rel": "数据源 DWD_ORDER_D", "basis": "Stated" },
+      { "name": "收入口径", "id": "支付金额 - 退款金额", "life": "跨月退款归属未定义", "rel": "决定月报 revenue_amt", "basis": "Inferred" }
+    ]
+  },
+  "modules": [
+    { "name": "调度", "duty": "月报 JOB 按工作日日历触发", "dep": "CAL_WORKDAY、JOB_ORDER_D、结账窗口" },
+    { "name": "模型", "duty": "新增 DWS_ORDER_REVENUE_M 月汇总表", "dep": "DWD_ORDER_D" },
+    { "name": "ETL", "duty": "按 stat_month、channel_id 汇总收入与订单数", "dep": "DWD_ORDER_D、跨月退款归属" },
+    { "name": "规则配置", "duty": "新增收入确认规则 R-REV-01", "dep": "DWD_ORDER_D" },
+    { "name": "测试", "duty": "验证月报出数与口径", "dep": "收入口径、调度口径、DQ" },
+    { "name": "血缘", "duty": "识别调度日历变更的消费方", "dep": "血缘工具、消费方清单" }
+  ],
+  "cross": [
+    { "modules": ["调度", "结账"], "text": "月报 JOB 改为每月首个工作日触发，但未给出结账窗口与关键路径评估，月末遇非工作日时可能错过结账。", "ref": "RS-02" },
+    { "modules": ["调度", "血缘"], "text": "调度日历变化未通过血缘工具识别消费方，也未区分“声明已知会”与“提供清单/通知/反馈记录”。", "ref": "RS-03" },
+    { "modules": ["ETL", "测试"], "text": "收入=支付-退款，但跨月退款归属未定义，测试无法给出可判定预期。", "ref": "RS-11" }
+  ],
+  "findings": [
+    {
+      "id": "RS-01", "severity": "Critical", "module": "调度", "type": "规则冲突",
+      "location": "§1.6 概要-调度；§2.3 调度", "basis": "Stated",
+      "title": "概要称“调度不涉及”，详细设计却将月报 JOB 从自然日改为每月首个工作日",
+      "evidence": "§1.6 原文“调度不涉及”；§2.3 原文“原计划每月 1 日 02:00 按自然日触发；本次改为每月首个工作日 02:00 触发，依赖工作日日历 CAL_WORKDAY”。",
+      "impact": "开发与测试无法确定调度口径；若按概要判定不涉及，将漏做日历、依赖与结账影响；若按详细设计实现，又缺少影响评估。",
+      "question": "月报 JOB 最终是否改为每月首个工作日触发？概要“调度不涉及”是否应改为“涉及”？",
+      "fix": "将 §1.6 改为“调度涉及：月报 JOB 由自然日改为每月首个工作日触发，依赖 CAL_WORKDAY”，并在 §2.3 展开影响评估。",
+      "test": "构造月末为非工作日的月份，核对月报触发日、上下游作业顺序及业务确认的结账窗口；窗口未给出时标为待确认。"
+    },
+    {
+      "id": "RS-02", "severity": "Critical", "module": "调度", "type": "规则缺失",
+      "location": "§2.3 调度；§1.5 数据量", "basis": "Missing",
+      "title": "调度变化未评估内外部日历、调度依赖、结账性能与关键路径",
+      "evidence": "§2.3 仅说明 JOB 改为工作日触发并依赖 CAL_WORKDAY，未给出内外部调度日历、上下游依赖顺序、结账性能与关键路径变化评估；§1.5 仅给出月增约 500 万行，无性能结论。",
+      "impact": "月末遇非工作日时可能错过结账窗口，或上下游作业顺序错误导致月报取数不完整。",
+      "question": "月报的结账窗口是什么？调度时长与关键路径是否变化？",
+      "fix": "补充：内外部调度日历、调度依赖顺序、结账窗口、调度时长与关键路径变化评估结论。",
+      "test": "月末遇非工作日时，核对月报触发日、上下游作业顺序及业务确认的结账窗口；窗口未给出时标为待确认。"
+    },
+    {
+      "id": "RS-03", "severity": "Critical", "module": "血缘", "type": "规则缺失",
+      "location": "§2.3 调度；§5 关联影响", "basis": "Missing",
+      "title": "调度日历变化未做血缘分析，未识别/知会消费方，也未区分声明与证据",
+      "evidence": "§2.3 发生调度日历变更；§5.1 仅写“视图变化：无”，未对调度日历变化做血缘分析，未提供消费方清单、通知或反馈记录。",
+      "impact": "下游消费方可能在调度变更后取数异常，且无法证明已通知。",
+      "question": "调度日历变更的消费方清单、通知或反馈记录是否已提供？",
+      "fix": "使用血缘工具按调度对应数据资产分析消费方，输出清单并留存通知/反馈记录；区分“RS 声明已知会”与“已提供证据”。",
+      "test": "变更后核对消费方清单、通知或反馈记录是否齐全，且与 RS 声明一致。"
+    },
+    {
+      "id": "RS-04", "severity": "Major", "module": "测试", "type": "可测试性缺失",
+      "location": "§3 测试要点", "basis": "Stated",
+      "title": "测试要点仅写“测试通过”，缺少前置条件、输入、操作与可判定预期",
+      "evidence": "§3 原文“验证月报数据与源表汇总一致；测试通过”，未选择测试方法，也未给出可独立计算的预期结果。",
+      "impact": "QA 无法判定是否通过，也无法覆盖调度、幂等、异常、边界与消费方场景。",
+      "question": "收入口径与测试 oracle 如何定义？",
+      "fix": "按 8 类测试方法补齐测试要点，每条写清关联变更、前置条件、输入、操作与可判定预期结果。",
+      "test": "使用已知样本数据独立计算收入，与月报结果比对，偏差在业务确认阈值内判通过。"
+    },
+    {
+      "id": "RS-05", "severity": "Major", "module": "可靠性", "type": "异常处理缺口",
+      "location": "§2.3 调度；§2.4 规则配置；§2.6 测试", "basis": "Missing",
+      "title": "未定义调度/规则重跑幂等、异常处理与异常参数方案",
+      "evidence": "§2.3 新增可重跑 JOB，§2.4 新增规则 R-REV-01，但均未说明重复执行的去重键、覆盖策略、异常捕获与恢复。",
+      "impact": "重跑可能导致记录数或金额重复；失败后无法恢复。",
+      "question": "调度与规则重跑的去重键和异常恢复策略是什么？",
+      "fix": "补充幂等键、重跑覆盖策略、异常处理机制与异常参数处理方案。",
+      "test": "同一月份重复触发 JOB 两次，记录数与金额不重复；模拟上游失败，验证可恢复且有明确异常提示。"
+    },
+    {
+      "id": "RS-06", "severity": "Major", "module": "初始化", "type": "规则缺失",
+      "location": "§2.1 模型", "basis": "Missing",
+      "title": "新增表未定义初始化、历史数据处理及其影响评估",
+      "evidence": "§2.1 仅给出 DWS_ORDER_REVENUE_M 字段，未说明上线初始化、历史数据回刷及影响评估。",
+      "impact": "上线首月数据可能缺失或与历史口径不一致。",
+      "question": "初始化与历史数据处理的范围和口径是什么？",
+      "fix": "补充初始化方案、初始化影响评估、历史数据处理方案与影响评估。",
+      "test": "上线首月执行初始化/历史回刷，核对结果与历史口径一致且影响范围已评估。"
+    },
+    {
+      "id": "RS-07", "severity": "Major", "module": "DQ", "type": "规则缺失",
+      "location": "§2 详细设计", "basis": "Missing",
+      "title": "未定义数据检查规则及具体检查内容",
+      "evidence": "全文未出现 DQ 规则、检查项或阈值。",
+      "impact": "数据异常无法及时发现，月报错误可能直接进入经营分析。",
+      "question": "月报需要哪些 DQ 规则与检查内容？",
+      "fix": "补充数据检查规则说明与具体检查内容（如空值、重复、金额平衡、环比异常）。",
+      "test": "构造空数据源与超大数据源，验证 DQ 规则命中/放行符合定义且异常有提示。"
+    },
+    {
+      "id": "RS-08", "severity": "Minor", "module": "模型", "type": "规则缺失",
+      "location": "§2.1 模型", "basis": "Missing",
+      "title": "模型未写 schema、字段对应维度、清理/归档策略与实际数据示例",
+      "evidence": "§2.1 给出表名与字段，但未写 schema、字段对应维度、清理/归档策略和数据示例。",
+      "impact": "模型设计与运维细节不足，开发与下游使用存在理解差异。",
+      "question": "表的 schema、字段维度、清理归档策略与示例数据是什么？",
+      "fix": "补全 schema、字段对应维度、分区清理/归档策略及实际数据示例。",
+      "test": "核对建表语句、字段维度与示例数据是否与设计一致。"
+    },
+    {
+      "id": "RS-09", "severity": "Major", "module": "关联影响", "type": "规则缺失",
+      "location": "§1.7 概要-关联影响；§5 关联影响", "basis": "Stated",
+      "title": "概要称“关联影响不涉及”，但新增模型、规则与调度变更，未做影响分析",
+      "evidence": "§1.7 原文“不涉及”；§2 实际新增模型、规则配置并修改调度。",
+      "impact": "影响范围可能被低估，遗漏消费方与历史数据影响。",
+      "question": "本次需求需要做哪些影响分析，结论是什么？",
+      "fix": "将 §1.7 改为“涉及”，并补充影响分析范围与结论。",
+      "test": "按影响分析清单逐项核对消费方、历史数据与调度影响是否覆盖。"
+    },
+    {
+      "id": "RS-10", "severity": "Question", "module": "元数据", "type": "外部依赖缺失",
+      "location": "§2.1 模型", "basis": "Question",
+      "title": "新增表是否需 元数据注册平台 注册、Datablau 逻辑/物理模型变更未说明",
+      "evidence": "§2.1 新增 DWS_ORDER_REVENUE_M，但未提 元数据注册平台 表注册、表定义、表关系、数据标签及 Datablau 模型变化。",
+      "impact": "元数据不一致会影响下游使用与数据治理。",
+      "question": "新增表是否需 元数据注册平台/Datablau 元数据注册？",
+      "fix": "确认并补充 元数据注册平台 与 Datablau 的元数据变更说明。",
+      "test": "核对 元数据注册平台 注册、表定义、表关系、数据标签与物理模型是否一致。"
+    },
+    {
+      "id": "RS-11", "severity": "Major", "module": "ETL", "type": "规则缺失",
+      "location": "§2.2 ETL", "basis": "Inferred",
+      "title": "收入=支付-退款，但跨月退款归属与逐字段映射未定义",
+      "evidence": "§2.2 仅写“收入 = 支付金额 - 退款金额”，未定义 5 月支付、6 月退款时归属哪个月，也未给出逐字段映射。",
+      "impact": "月报口径不确定，跨月对账可能不一致。",
+      "question": "跨月退款归属月份如何定义？字段映射是什么？",
+      "fix": "定义退款归属月份规则（按支付月或退款月），并补充源表到目标表的逐字段映射。",
+      "test": "使用 5 月支付、6 月退款的订单，验证 5、6 月月报按确认口径统计且两月合计与总账一致。"
+    },
+    {
+      "id": "RS-12", "severity": "Major", "module": "规则配置", "type": "规则缺失",
+      "location": "§2.4 规则配置", "basis": "Stated",
+      "title": "规则 R-REV-01 未写规则类型与规则处理逻辑",
+      "evidence": "§2.4 仅写“新增收入确认规则 R-REV-01，规则数据源为 DWD_ORDER_D”。",
+      "impact": "规则实现与测试无依据。",
+      "question": "R-REV-01 的规则类型与处理逻辑是什么？",
+      "fix": "补充业务规则类型、规则处理逻辑及数据源字段。",
+      "test": "按不同渠道/金额组合执行规则，验证结果与设计一致且可判定。"
+    }
+  ],
+  "rs": {
+    "template": {
+      "formal": "已提供（rs-template.md）",
+      "sample": "已提供（两份示例 RS 打样）",
+      "integrity": "已比对（本示例为最小化虚构 RS，未覆盖模板全部章节）",
+      "materials": "正文可读；无附件",
+      "items": [
+        { "item": "概要-调度", "status": "仅写“不涉及”但无原因", "location": "§1.6", "note": "与 §2.3 的 JOB 日历变更冲突" },
+        { "item": "概要-关联影响", "status": "仅写“不涉及”但无原因", "location": "§1.7", "note": "未做影响分析，K6 无法核对" },
+        { "item": "详细设计-调度影响", "status": "整项缺失", "location": "§2.3", "note": "未评估内外部日历、依赖、结账性能、关键路径" },
+        { "item": "测试要点", "status": "有标题但内容空白", "location": "§3", "note": "仅“测试通过”，无可判定预期" },
+        { "item": "关联影响-第 2 条", "status": "有标题但内容空白", "location": "§5.2", "note": "原文“核算规则变化需要”未写完，标准待补全" }
+      ]
+    },
+    "keyPoints": [
+      { "no": "K1", "name": "对应报告类型", "change": "月报；日报、实时报告不涉及", "location": "§1.2", "activities": ["01", "02", "14"], "question": "月报与日报口径是否需对齐" },
+      { "no": "K2", "name": "数据流变化", "change": "新增 DWS/DM 月报链路", "location": "§1.3、§2.1、§2.2", "activities": ["02", "05"], "question": "" },
+      { "no": "K3", "name": "内外接口设计", "change": "无新增外部接口", "location": "§1.4", "activities": ["01"], "question": "" },
+      { "no": "K4", "name": "数据量变化评估", "change": "月增约 500 万行，无性能结论", "location": "§1.5", "activities": ["17"], "question": "性能影响结论" },
+      { "no": "K5", "name": "调度变化", "change": "概要称不涉及；详细设计改 JOB 为每月首个工作日", "location": "§1.6 vs §2.3", "activities": ["10", "15", "16", "17"], "question": "结账窗口、调度时长、关键路径" },
+      { "no": "K6", "name": "关联影响评估", "change": "概要称不涉及，未做分析", "location": "§1.7、§5", "activities": ["15", "18"], "question": "消费方清单、历史数据影响" }
+    ],
+    "activities": [
+      { "id": "01", "name": "跨应用服务集成", "scope": "ALL", "applicability": "不适用且有依据", "basis": "§1.4 无新增外部接口", "coverage": "满足", "location": "§1.4", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "02.1", "name": "schema", "scope": "ALL", "applicability": "适用", "basis": "新增表", "coverage": "缺失", "location": "§2.1", "gap": "未写 schema", "findingId": "RS-08", "tests": ["T-06"] },
+      { "id": "02.2", "name": "表名", "scope": "ALL", "applicability": "适用", "basis": "新增表", "coverage": "满足", "location": "§2.1", "gap": "", "findingId": "", "tests": [] },
+      { "id": "02.3", "name": "视图名", "scope": "ALL", "applicability": "不适用且有依据", "basis": "无视图变更", "coverage": "满足", "location": "§2.1", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "02.4", "name": "字段定义", "scope": "ALL", "applicability": "适用", "basis": "新增字段", "coverage": "部分满足", "location": "§2.1", "gap": "缺“对应维度”", "findingId": "RS-08", "tests": ["T-06"] },
+      { "id": "02.5", "name": "分区设计", "scope": "ALL", "applicability": "适用", "basis": "stat_month 分区", "coverage": "满足", "location": "§2.1", "gap": "", "findingId": "", "tests": [] },
+      { "id": "02.6", "name": "清理/归档", "scope": "ALL", "applicability": "适用", "basis": "新增月表", "coverage": "缺失", "location": "§2.1", "gap": "未定义", "findingId": "RS-08", "tests": ["T-06"] },
+      { "id": "02.7", "name": "数据示例", "scope": "ALL", "applicability": "适用", "basis": "新增表", "coverage": "缺失", "location": "§2.1", "gap": "未提供", "findingId": "RS-08", "tests": ["T-06"] },
+      { "id": "02.8", "name": "数据流位置", "scope": "ALL", "applicability": "适用", "basis": "新增链路", "coverage": "满足", "location": "§1.3", "gap": "", "findingId": "", "tests": [] },
+      { "id": "02.9", "name": "加工规则/调度作业", "scope": "ALL", "applicability": "适用", "basis": "新增加工", "coverage": "部分满足", "location": "§2.2、§2.3", "gap": "仅简要说明", "findingId": "RS-11", "tests": ["T-04"] },
+      { "id": "03", "name": "补录", "scope": "ALL", "applicability": "不适用且有依据", "basis": "无补录口", "coverage": "满足", "location": "全文", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "04", "name": "模型元数据", "scope": "ALL", "applicability": "待确认", "basis": "新增表是否需 元数据注册平台/Datablau 注册未说明", "coverage": "待核验", "location": "§2.1", "gap": "元数据注册未说明", "findingId": "RS-10", "tests": ["T-08"] },
+      { "id": "05.1", "name": "源表", "scope": "ALL", "applicability": "适用", "basis": "ETL", "coverage": "满足", "location": "§2.2", "gap": "", "findingId": "", "tests": [] },
+      { "id": "05.2", "name": "目标表", "scope": "ALL", "applicability": "适用", "basis": "ETL", "coverage": "满足", "location": "§2.2", "gap": "", "findingId": "", "tests": [] },
+      { "id": "05.3", "name": "字段映射", "scope": "ALL", "applicability": "适用", "basis": "ETL", "coverage": "部分满足", "location": "§2.2", "gap": "无逐字段映射", "findingId": "RS-11", "tests": ["T-04"] },
+      { "id": "05.4", "name": "处理逻辑", "scope": "ALL", "applicability": "适用", "basis": "ETL", "coverage": "部分满足", "location": "§2.2", "gap": "跨月退款归属未定义", "findingId": "RS-11", "tests": ["T-04"] },
+      { "id": "06", "name": "缓慢变化", "scope": "维度专用", "applicability": "不适用且有依据", "basis": "无维度变更，非维度系统", "coverage": "满足", "location": "全文", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "07", "name": "副本同步", "scope": "维度专用", "applicability": "不适用且有依据", "basis": "无副本同步变更", "coverage": "满足", "location": "全文", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "08", "name": "IT 配置", "scope": "ALL", "applicability": "不适用且有依据", "basis": "无 IT 配置变更", "coverage": "满足", "location": "全文", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "09.1", "name": "规则类型", "scope": "中台及DM", "applicability": "适用", "basis": "新增 R-REV-01", "coverage": "部分满足", "location": "§2.4", "gap": "未写规则类型", "findingId": "RS-12", "tests": ["T-09"] },
+      { "id": "09.2", "name": "规则名称", "scope": "中台及DM", "applicability": "适用", "basis": "新增规则", "coverage": "满足", "location": "§2.4", "gap": "", "findingId": "", "tests": [] },
+      { "id": "09.3", "name": "规则数据源", "scope": "中台及DM", "applicability": "适用", "basis": "新增规则", "coverage": "满足", "location": "§2.4", "gap": "", "findingId": "", "tests": [] },
+      { "id": "09.4", "name": "规则处理逻辑", "scope": "中台及DM", "applicability": "适用", "basis": "新增规则", "coverage": "缺失", "location": "§2.4", "gap": "未写处理逻辑", "findingId": "RS-12", "tests": ["T-09"] },
+      { "id": "10.1", "name": "调度 TASK", "scope": "ALL", "applicability": "不适用且有依据", "basis": "未变更 TASK", "coverage": "满足", "location": "§2.3", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "10.2", "name": "调度 JOB", "scope": "ALL", "applicability": "适用", "basis": "新增/修改 JOB", "coverage": "部分满足", "location": "§2.3", "gap": "与 §1.6 冲突", "findingId": "RS-01", "tests": ["T-01"] },
+      { "id": "10.3", "name": "调度变化影响评估", "scope": "ALL", "applicability": "适用", "basis": "日历变更", "coverage": "缺失", "location": "§2.3", "gap": "未评估日历/依赖/结账/关键路径", "findingId": "RS-02", "tests": ["T-01"] },
+      { "id": "11.1", "name": "DQ 规则说明", "scope": "ALL", "applicability": "适用", "basis": "新增月报", "coverage": "缺失", "location": "§2", "gap": "未定义", "findingId": "RS-07", "tests": ["T-06"] },
+      { "id": "11.2", "name": "DQ 检查内容", "scope": "ALL", "applicability": "适用", "basis": "新增月报", "coverage": "缺失", "location": "§2", "gap": "未定义", "findingId": "RS-07", "tests": ["T-06"] },
+      { "id": "12", "name": "展现语义/Portal/目录/表单", "scope": "DM 专用", "applicability": "不适用且有依据", "basis": "§2.5 无新增展现对象", "coverage": "满足", "location": "§2.5", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "13", "name": "展现权限", "scope": "DM 专用", "applicability": "不适用且有依据", "basis": "无权限变更", "coverage": "满足", "location": "§2.5", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "14.1", "name": "测试要点设计", "scope": "ALL", "applicability": "适用", "basis": "所有变更", "coverage": "部分满足", "location": "§3", "gap": "仅一句", "findingId": "RS-04", "tests": ["T-07"] },
+      { "id": "14.2", "name": "测试方法选择", "scope": "ALL", "applicability": "适用", "basis": "所有变更", "coverage": "缺失", "location": "§3", "gap": "未选方法", "findingId": "RS-04", "tests": ["T-07"] },
+      { "id": "14.3", "name": "测试要点要素", "scope": "ALL", "applicability": "适用", "basis": "所有变更", "coverage": "缺失", "location": "§3", "gap": "无前置/输入/操作/预期", "findingId": "RS-04", "tests": ["T-07"] },
+      { "id": "15.1", "name": "视图变化血缘", "scope": "ALL", "applicability": "不适用且有依据", "basis": "§5.1 无视图变化", "coverage": "满足", "location": "§5.1", "gap": "不适用", "findingId": "", "tests": [] },
+      { "id": "15.2", "name": "核算规则变化", "scope": "ALL", "applicability": "待确认", "basis": "原文“核算规则变化需要”未写完", "coverage": "待核验", "location": "§5.2", "gap": "标准待补全", "findingId": "", "tests": [] },
+      { "id": "15.3", "name": "调度日历变化血缘", "scope": "ALL", "applicability": "适用", "basis": "§2.3 日历变更", "coverage": "缺失", "location": "§2.3、§5", "gap": "未做血缘/消费方知会", "findingId": "RS-03", "tests": ["T-03"] },
+      { "id": "15.4", "name": "调度时长变化血缘", "scope": "ALL", "applicability": "待确认", "basis": "未说明时长是否变化", "coverage": "待核验", "location": "§2.3", "gap": "需确认", "findingId": "", "tests": ["T-03"] },
+      { "id": "15.5", "name": "声明 vs 证据", "scope": "ALL", "applicability": "适用", "basis": "关联影响", "coverage": "缺失", "location": "§1.7、§5", "gap": "无消费方清单/通知/反馈", "findingId": "RS-03", "tests": ["T-03"] },
+      { "id": "16.1", "name": "调度幂等", "scope": "ALL", "applicability": "适用", "basis": "可重跑 JOB", "coverage": "缺失", "location": "§2.3", "gap": "未定义", "findingId": "RS-05", "tests": ["T-02"] },
+      { "id": "16.2", "name": "规则幂等", "scope": "ALL", "applicability": "适用", "basis": "新增规则", "coverage": "缺失", "location": "§2.4", "gap": "未定义", "findingId": "RS-05", "tests": ["T-02"] },
+      { "id": "16.3", "name": "异常处理", "scope": "ALL", "applicability": "适用", "basis": "新增链路", "coverage": "缺失", "location": "§2.6", "gap": "未定义", "findingId": "RS-05", "tests": ["T-02"] },
+      { "id": "16.4", "name": "异常参数处理", "scope": "ALL", "applicability": "适用", "basis": "新增链路", "coverage": "缺失", "location": "§2.6", "gap": "未定义", "findingId": "RS-05", "tests": ["T-02"] },
+      { "id": "17.1", "name": "数据量性能评估", "scope": "ALL", "applicability": "适用", "basis": "月增 500 万行", "coverage": "部分满足", "location": "§1.5", "gap": "有量级无结论", "findingId": "RS-02", "tests": ["T-01"] },
+      { "id": "17.2", "name": "关键路径变化评估", "scope": "ALL", "applicability": "适用", "basis": "调度日历变更", "coverage": "缺失", "location": "§2.3", "gap": "未评估", "findingId": "RS-02", "tests": ["T-01"] },
+      { "id": "18.1", "name": "初始化方案", "scope": "ALL", "applicability": "适用", "basis": "新增表", "coverage": "缺失", "location": "§2.1", "gap": "未定义", "findingId": "RS-06", "tests": ["T-05"] },
+      { "id": "18.2", "name": "初始化影响评估", "scope": "ALL", "applicability": "适用", "basis": "新增表", "coverage": "缺失", "location": "§2.1", "gap": "未定义", "findingId": "RS-06", "tests": ["T-05"] },
+      { "id": "18.3", "name": "历史数据处理方案", "scope": "ALL", "applicability": "适用", "basis": "新增月报", "coverage": "缺失", "location": "§2.1", "gap": "未定义", "findingId": "RS-06", "tests": ["T-05"] },
+      { "id": "18.4", "name": "历史数据处理影响评估", "scope": "ALL", "applicability": "适用", "basis": "新增月报", "coverage": "缺失", "location": "§2.1", "gap": "未定义", "findingId": "RS-06", "tests": ["T-05"] }
+    ],
+    "tests": [
+      { "id": "T-01", "change": "K5 / 10.2、10.3、17.2", "method": "状态转换测试、回归测试", "precondition": "构造月末为非工作日的月份", "input": "该月订单/退款数据", "action": "触发月报 JOB", "expected": "月报在业务确认的触发日生成；上下游作业顺序符合设计；结账窗口未给出时标待确认", "findingId": "RS-02" },
+      { "id": "T-02", "change": "16.1–16.4", "method": "幂等性测试、异常测试", "precondition": "同一月份数据", "input": "重复触发 JOB / 模拟上游失败", "action": "重跑 JOB", "expected": "记录数与金额不重复；失败可恢复且有明确异常提示", "findingId": "RS-05" },
+      { "id": "T-03", "change": "K5 / 15.3、15.5", "method": "回归测试", "precondition": "已获取血缘消费方清单", "input": "调度日历变更", "action": "变更后核对消费方", "expected": "消费方清单、通知或反馈记录齐全，且与 RS 声明一致", "findingId": "RS-03" },
+      { "id": "T-04", "change": "K2 / 05.3、05.4", "method": "边界测试、逻辑组合测试", "precondition": "存在跨月退款订单", "input": "5 月支付、6 月退款的订单", "action": "生成 5、6 月月报", "expected": "按业务确认的归属月份统计，两月合计与总账一致", "findingId": "RS-11" },
+      { "id": "T-05", "change": "18.1–18.4", "method": "回归测试、边界测试", "precondition": "上线首月", "input": "历史订单数据", "action": "执行初始化/历史回刷", "expected": "初始化结果与历史口径一致，影响范围已评估", "findingId": "RS-06" },
+      { "id": "T-06", "change": "02、11", "method": "边界测试、异常测试", "precondition": "空数据源与超大数据源", "input": "空/超大月份数据", "action": "执行月报与 DQ", "expected": "DQ 规则命中/放行符合定义，异常有提示", "findingId": "RS-07" },
+      { "id": "T-07", "change": "14.1–14.3", "method": "回归测试", "precondition": "已定义收入口径", "input": "已知样本数据", "action": "按测试要点执行", "expected": "预期结果可独立计算并判定通过/失败", "findingId": "RS-04" },
+      { "id": "T-08", "change": "04", "method": "接口契约测试", "precondition": "元数据平台可访问", "input": "新增表定义", "action": "核对 元数据注册平台/Datablau", "expected": "注册、表定义、表关系、数据标签与物理模型一致", "findingId": "RS-10" },
+      { "id": "T-09", "change": "09", "method": "逻辑组合测试、回归测试", "precondition": "规则 R-REV-01 已配置", "input": "不同渠道/金额组合", "action": "执行规则", "expected": "规则处理逻辑与设计一致，结果可判定", "findingId": "RS-12" }
+    ],
+    "pending": [
+      { "id": "Q-01", "question": "新增表是否需 元数据注册平台/Datablau 元数据注册？", "background": "§2.1 未说明", "owner": "数据架构/元数据负责人", "impact": "影响下游使用与元数据一致性" },
+      { "id": "Q-02", "question": "血缘第 2 条“核算规则变化需要”完整标准是什么？", "background": "§5.2 原文未写完", "owner": "业务方/标准制定人", "impact": "该子条款暂缓判定，其余血缘条款照常" },
+      { "id": "Q-03", "question": "月报 JOB 的结账窗口与调度时长是否变化？", "background": "§2.3 仅写日历变更", "owner": "业务/结账负责人", "impact": "影响 T-01、T-03 预期结果" },
+      { "id": "Q-04", "question": "调度日历变更的消费方清单、通知或反馈记录是否已提供？", "background": "§5 未提供", "owner": "业务/数据开发", "impact": "影响 RS-03 关闭条件" }
+    ],
+    "priorityFixes": [
+      { "order": "1", "findingId": "RS-01", "severity": "Critical", "fix": "统一调度口径为“涉及”，写明 JOB 日历变更", "mustBeforeNext": "是" },
+      { "order": "2", "findingId": "RS-02", "severity": "Critical", "fix": "补内外部日历、依赖、结账性能、关键路径评估", "mustBeforeNext": "是" },
+      { "order": "3", "findingId": "RS-03", "severity": "Critical", "fix": "补血缘消费方清单与通知/反馈证据", "mustBeforeNext": "是" },
+      { "order": "4", "findingId": "RS-11", "severity": "Major", "fix": "定义跨月退款归属与字段映射", "mustBeforeNext": "是" },
+      { "order": "5", "findingId": "RS-04", "severity": "Major", "fix": "按 8 类测试方法补齐可判定测试要点", "mustBeforeNext": "是" },
+      { "order": "6", "findingId": "RS-05", "severity": "Major", "fix": "补幂等与异常处理", "mustBeforeNext": "是" },
+      { "order": "7", "findingId": "RS-06", "severity": "Major", "fix": "补初始化与历史数据处理", "mustBeforeNext": "是" },
+      { "order": "8", "findingId": "RS-07", "severity": "Major", "fix": "补 DQ 规则", "mustBeforeNext": "否，可与设计并行" },
+      { "order": "9", "findingId": "RS-09", "severity": "Major", "fix": "补关联影响分析", "mustBeforeNext": "是" },
+      { "order": "10", "findingId": "RS-08", "severity": "Minor", "fix": "补模型元信息与示例", "mustBeforeNext": "否" },
+      { "order": "11", "findingId": "RS-12", "severity": "Major", "fix": "补规则类型与处理逻辑", "mustBeforeNext": "是" },
+      { "order": "12", "findingId": "RS-10", "severity": "Question", "fix": "确认元数据注册", "mustBeforeNext": "是（确认即可）" }
+    ]
+  }
+}

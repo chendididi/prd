@@ -1,0 +1,21 @@
+# --- 本地环境 / IDE 配置（不上传）---
+.cac/
+.codegraph/
+.fixbot-mcp-server/
+.idea/
+.opencode/
+*.iml
+workspace.xml
+
+# --- 真实业务评审产物（含内部敏感数据，禁止公开）---
+# 这些是针对华为内部需求文档生成的真实评审报告，含真实需求编号、
+# 人员、内部系统与表名，切勿上传公开仓库。
+work_rs_review.json
+examples/rs-2027-pl-review.*
+**/rs-2027-pl-review.*
+
+# --- OS / 编辑器杂项 ---
+.DS_Store
+Thumbs.db
+*.swp
+*~
